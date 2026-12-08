@@ -13,7 +13,8 @@
 
 // Live list of a Home Assistant Lovelace dashboard: one page per view, one row
 // per entity, card headings as section headings. Confirm toggles switches,
-// runs scripts, scenes and buttons, and opens an option list for selects.
+// runs scripts, scenes and buttons, and opens a list of choices for selects,
+// dimmable lights, covers and climate entities.
 // Joins Wi-Fi on entry; leaving turns Wi-Fi off and restarts to Home like
 // other Wi-Fi screens.
 class HaDashboardActivity final : public UiListActivity {
@@ -24,13 +25,14 @@ class HaDashboardActivity final : public UiListActivity {
   void onExit() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override;
+  bool skipLoopDelay() override;
 
  private:
   enum class Mode : uint8_t {
     Message,  // a centered message, no list
     Rows,     // the current view's entity rows
-    // A select's options replace the rows. This is part of this screen, not a
-    // child activity, so the connection keeps being served while it shows.
+    // A Choose row's choices replace the rows. This is part of this screen,
+    // not a child activity, so the connection keeps being served while it shows.
     Picker,
   };
 
@@ -68,12 +70,12 @@ class HaDashboardActivity final : public UiListActivity {
   void runAction(size_t listIndex);
   void openPicker(size_t listIndex);
   void closePicker();
-  void chooseOption(size_t optionIndex);
+  void pickChoice(size_t index);
   // announce: show "Done" when it succeeds. flushListRow: the list row whose
   // change is painted at once, or -1 for none.
   void sendCall(const ha::HaServiceCall& call, bool announce, int flushListRow);
   void setStatus(std::string text);
-  // The row of the last toggle or select no longer looks as it did when sent.
+  // The row of the last toggle or choice no longer looks as it did when sent.
   bool actedRowChanged() const;
 
   ha::HaConfig config;
@@ -88,8 +90,8 @@ class HaDashboardActivity final : public UiListActivity {
   std::string messageDetail;
   Mode mode = Mode::Message;
   bool multipleViews = false;
-  // The labels of the Picker rows; emptied when it closes.
-  std::vector<std::string> pickerOptions;
+  // The Picker rows, as the model listed them on opening; emptied when it closes.
+  std::vector<ha::HaChoice> pickerChoices;
 
   size_t view = 0;
   bool valuesPending = false;
@@ -100,19 +102,19 @@ class HaDashboardActivity final : public UiListActivity {
   bool wifiUsed = false;
   unsigned long lastValuePaintMs = 0;
 
-  // The select the picker is for, without the option.
+  // The entity the picker is for, without the choice.
   ha::HaServiceCall pickerCall;
   size_t pickerReturnRow = 0;
 
   // Short result of an action, shown in the header for a few seconds.
   std::string statusText;
   unsigned long statusSinceMs = 0;
-  // After a toggle or select, a change of that row is painted at once rather
+  // After a toggle or choice, a change of that row is painted at once rather
   // than within 5 s, so the action does not look ignored.
   int flushRow = -1;
   RowText flushBefore;
   unsigned long flushSinceMs = 0;
-  // The pending call is a press, which changes nothing visible: say "Done".
+  // The pending call is a press or a choice: say "Done" when it succeeds.
   bool announceDone = false;
 
   // Render task only: counts paints to insert a ghost-clearing refresh.

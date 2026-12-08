@@ -9,6 +9,8 @@
 #include <Memory.h>
 #include <WiFi.h>
 
+#include <algorithm>
+
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
@@ -48,7 +50,7 @@ constexpr unsigned long VALUE_PAINT_INTERVAL_MS = 5000;
 constexpr uint8_t CLEAN_REFRESH_EVERY = 20;
 // How long an action's result stays in the header.
 constexpr unsigned long STATUS_MS = 4000;
-// How long after a toggle or select its row is watched to paint the change at
+// How long after a toggle or choice its row is watched to paint the change at
 // once; matches the client's 10 s wait for a reply.
 constexpr unsigned long FLUSH_WINDOW_MS = 10000;
 }  // namespace
@@ -87,6 +89,10 @@ void HaDashboardActivity::onExit() {
 }
 
 bool HaDashboardActivity::preventAutoSleep() { return client && gpio.isUsbConnected(); }
+
+// The socket takes one message per loop pass, and loading is two per entity:
+// no idle delay until it is done.
+bool HaDashboardActivity::skipLoopDelay() { return client && client->state() == ha::LinkState::Loading; }
 
 void HaDashboardActivity::connectWifi() {
   if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0)) {
@@ -152,7 +158,7 @@ void HaDashboardActivity::pollClient() {
     case ha::CallOutcome::None:
       break;
   }
-  // A status waits while the option list shows; closing it restarts the time.
+  // A status waits while the choice list shows; closing it restarts the time.
   const bool statusExpired = mode != Mode::Picker && !statusText.empty() && millis() - statusSinceMs >= STATUS_MS;
   if (statusExpired) statusText.clear();
   if (flushRow >= 0 && millis() - flushSinceMs >= FLUSH_WINDOW_MS) flushRow = -1;
@@ -182,7 +188,7 @@ bool HaDashboardActivity::actedRowChanged() const {
 bool HaDashboardActivity::handleCustomInput() {
   pollClient();
   const size_t viewCount = model.views().size();
-  // In the option list, Left/Right move the selection like on any list.
+  // In the choice list, Left/Right move the selection like on any list.
   if (mode != Mode::Rows || viewCount < 2) return false;
   const bool next = mappedInput.wasPressed(MappedInputManager::Button::Right);
   if (next || mappedInput.wasPressed(MappedInputManager::Button::Left)) {
@@ -203,7 +209,7 @@ void HaDashboardActivity::showMessage(const char* title, std::string detail) {
     mode = Mode::Message;
     items.clear();
     rows.clear();
-    std::vector<std::string>().swap(pickerOptions);
+    std::vector<ha::HaChoice>().swap(pickerChoices);
     header = TEXT_TITLE;
   }
   flushRow = -1;
@@ -234,7 +240,7 @@ void HaDashboardActivity::showProblem() {
 }
 
 void HaDashboardActivity::publishRows(const bool newLayout, const bool force) {
-  // Rows wait while the option list shows; closing it publishes them.
+  // Rows wait while the choice list shows; closing it publishes them.
   if (mode == Mode::Picker && !newLayout && !force) return;
   const std::vector<ha::HaView>& views = model.views();
   if (views.empty()) return;
@@ -281,9 +287,9 @@ void HaDashboardActivity::publishRows(const bool newLayout, const bool force) {
     multipleViews = views.size() > 1;
     mode = Mode::Rows;
     if (fromPicker) {
-      // A tap that opened or chose in the option list must not flash a row.
+      // A tap that opened or chose in the choice list must not flash a row.
       app.clearTapFlash();
-      std::vector<std::string>().swap(pickerOptions);
+      std::vector<ha::HaChoice>().swap(pickerChoices);
     }
     if (newLayout) nav.requestSelection(0);
   }
@@ -294,7 +300,7 @@ void HaDashboardActivity::activateIndex(const int index) {
   if (index < 0) return;
   switch (mode) {
     case Mode::Picker:
-      chooseOption(static_cast<size_t>(index));
+      pickChoice(static_cast<size_t>(index));
       break;
     case Mode::Rows:
       if (static_cast<size_t>(index) < rows.size()) runAction(static_cast<size_t>(index));
@@ -322,7 +328,7 @@ void HaDashboardActivity::runAction(const size_t listIndex) {
     setStatus(TEXT_NOT_CONNECTED);
     return;
   }
-  if (action == ha::RowAction::Select) {
+  if (action == ha::RowAction::Choose) {
     openPicker(listIndex);
     return;
   }
@@ -333,25 +339,25 @@ void HaDashboardActivity::runAction(const size_t listIndex) {
 
 void HaDashboardActivity::openPicker(const size_t listIndex) {
   const size_t modelRow = rows[listIndex].modelRow;
-  const std::vector<std::string>& options = model.rowOptions(view, modelRow);
-  if (options.empty() || !model.rowCall(view, modelRow, false, pickerCall)) return;
+  std::vector<ha::HaChoice> choices = model.rowChoices(view, modelRow);
+  if (choices.empty() || !model.rowCall(view, modelRow, false, pickerCall)) return;
   pickerReturnRow = listIndex;
-  const std::string current = model.rowState(view, modelRow);
   {
     RenderLock lock;
-    pickerOptions = options;
-    items.assign(pickerOptions.size(), fui::ListItem{});
-    int currentIndex = 0;
-    for (size_t i = 0; i < pickerOptions.size(); ++i) {
-      items[i].label = pickerOptions[i].c_str();
+    pickerChoices = std::move(choices);
+    items.assign(pickerChoices.size(), fui::ListItem{});
+    int markedIndex = -1;
+    for (size_t i = 0; i < pickerChoices.size(); ++i) {
+      items[i].label = pickerChoices[i].label.c_str();
+      items[i].sectionHeading = pickerChoices[i].heading;
       items[i].actionValue = static_cast<int16_t>(i);
-      items[i].bold = pickerOptions[i] == current;
-      if (items[i].bold) currentIndex = static_cast<int>(i);
+      items[i].bold = pickerChoices[i].marked;
+      if (items[i].bold && markedIndex < 0) markedIndex = static_cast<int>(i);
     }
     header = rows[listIndex].label;
     mode = Mode::Picker;
     app.clearTapFlash();
-    nav.requestSelection(currentIndex);
+    nav.requestSelection(std::max(markedIndex, 0));
   }
   requestUpdate();
 }
@@ -364,19 +370,21 @@ void HaDashboardActivity::closePicker() {
   nav.requestSelection(static_cast<int>(pickerReturnRow));
 }
 
-void HaDashboardActivity::chooseOption(const size_t optionIndex) {
-  if (optionIndex >= pickerOptions.size()) return;
+void HaDashboardActivity::pickChoice(const size_t index) {
+  if (index >= pickerChoices.size()) return;
+  const ha::HaChoice choice = pickerChoices[index];
   ha::HaServiceCall call = pickerCall;
-  call.option = pickerOptions[optionIndex];
+  ha::setChoice(call, choice);
   closePicker();
   if (pickerReturnRow >= rows.size()) return;
-  // Choosing the current option changes nothing.
-  if (call.option == model.rowState(view, rows[pickerReturnRow].modelRow)) return;
+  // Choosing what the entity is set to now changes nothing.
+  if (model.choiceIsCurrent(view, rows[pickerReturnRow].modelRow, choice)) return;
   if (!client || client->state() != ha::LinkState::Live) {
     setStatus(TEXT_NOT_CONNECTED);
     return;
   }
-  sendCall(call, false, static_cast<int>(pickerReturnRow));
+  // "Done" too: a preset, for one, does not change the row.
+  sendCall(call, true, static_cast<int>(pickerReturnRow));
 }
 
 void HaDashboardActivity::sendCall(const ha::HaServiceCall& call, const bool announce, const int flushListRow) {

@@ -20,8 +20,10 @@ constexpr uint32_t MAX_RETRY_MS = 60000;
 constexpr uint32_t PING_INTERVAL_MS = 15000;
 constexpr uint32_t PONG_TIMEOUT_MS = 5000;
 constexpr uint8_t MISSED_PONGS = 2;
-// Small enough that a batch's first state message stays far below the library's 15 KB limit.
-constexpr size_t SUBSCRIBE_BATCH = 8;
+// A subscription's first state message holds all its entities and must fit the
+// library's 15 KB limit. One light with an effect list can send 3 KB, so each
+// entity gets its own subscription.
+constexpr size_t SUBSCRIBE_BATCH = 1;
 constexpr uint8_t MAX_LOADING_DROPS = 2;
 // Lovelace nests views, sections, grids and stacks.
 constexpr uint8_t MAX_JSON_NESTING = 24;
@@ -53,6 +55,8 @@ void HaClient::end() {
 void HaClient::loop() {
   if (stopped) return;
   socket.loop();
+  // Not from inside socket.loop(): the library is still using the connection there.
+  if (subscribeFailed) socket.disconnect();
   if (pendingCallId != 0 && millis() - callSentMs >= CALL_TIMEOUT_MS) finishCall(false, "no reply");
 }
 
@@ -65,11 +69,21 @@ bool HaClient::callService(const HaServiceCall& call) {
   request["domain"] = call.domain;
   request["service"] = call.service;
   request["target"]["entity_id"] = call.entityId;
-  if (!call.option.empty()) request["service_data"]["option"] = call.option;
+  // The model writes numbers itself, so they go out exactly as shown.
+  if (call.dataNumeric) {
+    request["service_data"][call.dataKey] = serialized(call.dataValue);
+  } else if (!call.dataKey.empty()) {
+    request["service_data"][call.dataKey] = call.dataValue;
+  }
   if (!send(request)) return false;
   pendingCallId = id;
   callSentMs = millis();
-  LOG_INF("HA", "Call %s.%s for %s", call.domain.c_str(), call.service.c_str(), call.entityId.c_str());
+  if (call.dataKey.empty()) {
+    LOG_INF("HA", "Call %s.%s for %s", call.domain.c_str(), call.service.c_str(), call.entityId.c_str());
+  } else {
+    LOG_INF("HA", "Call %s.%s for %s, %s=%s", call.domain.c_str(), call.service.c_str(), call.entityId.c_str(),
+            call.dataKey.c_str(), call.dataValue.c_str());
+  }
   return true;
 }
 
@@ -84,6 +98,8 @@ void HaClient::onSocketEvent(const WStype_t type, const uint8_t* payload, const 
   switch (type) {
     case WStype_CONNECTED:
       LOG_INF("HA", "WebSocket connected");
+      // A failed send of an earlier connection must not close this one.
+      subscribeFailed = false;
       break;
     case WStype_TEXT:
       onMessage(reinterpret_cast<const char*>(payload), length);
@@ -182,17 +198,19 @@ void HaClient::onConfigResult(JsonVariantConst reply) {
 void HaClient::onDisconnected() {
   if (stopped) return;
   LOG_INF("HA", "Disconnected");
+  // A failed subscribe send says nothing about the dashboard's size.
+  const bool subscribeLost = std::exchange(subscribeFailed, false);
   if (pendingCallId != 0) finishCall(false, "connection lost");
-  if (linkState == LinkState::Loading && ++loadingDrops >= MAX_LOADING_DROPS) {
+  if (linkState == LinkState::Loading && !subscribeLost && ++loadingDrops >= MAX_LOADING_DROPS) {
     stop(LinkState::DashboardError, DashboardProblem::TooLarge);
     return;
   }
-  if (linkState != LinkState::Connecting) {
-    linkState = LinkState::Connecting;
-  } else {
-    retryDelayMs = std::min(retryDelayMs * 2, MAX_RETRY_MS);
-    if (failedAttempts < UINT8_MAX) ++failedAttempts;
-  }
+  const bool wasConnecting = linkState == LinkState::Connecting;
+  linkState = LinkState::Connecting;
+  // Back off after a failed connect, and after a failed send so that a lasting
+  // fault does not reload the dashboard every 2 s.
+  if (wasConnecting || subscribeLost) retryDelayMs = std::min(retryDelayMs * 2, MAX_RETRY_MS);
+  if (wasConnecting && failedAttempts < UINT8_MAX) ++failedAttempts;
   socket.setReconnectInterval(retryDelayMs);
 }
 
@@ -222,7 +240,12 @@ void HaClient::subscribeEntities() {
     request["type"] = "subscribe_entities";
     JsonArray entityIds = request["entity_ids"].to<JsonArray>();
     for (size_t i = start; i < std::min(ids.size(), start + SUBSCRIBE_BATCH); ++i) entityIds.add(ids[i]);
-    send(request);
+    // Without its first state the dashboard would stay loading: reconnect and
+    // start over. Raised during the send, because a lost connection makes the
+    // library report the disconnect inside it.
+    subscribeFailed = true;
+    if (!send(request)) break;
+    subscribeFailed = false;
   }
   endSubscribeId = nextId;
 }
