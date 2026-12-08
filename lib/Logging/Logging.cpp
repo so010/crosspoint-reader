@@ -19,6 +19,11 @@ RTC_NOINIT_ATTR size_t logHead = 0;
 RTC_NOINIT_ATTR uint32_t rtcLogMagic;
 static constexpr uint32_t LOG_RTC_MAGIC = 0xDEADBEEF;
 
+#if CROSSPOINT_OTG_SERIAL_LOG
+static LogMirror logMirror = nullptr;
+void setLogMirror(const LogMirror mirror) { logMirror = mirror; }
+#endif
+
 void addToLogRingBuffer(const char* message) {
   // Add the message to the ring buffer, overwriting old messages if necessary.
   // If the magic is wrong or logHead is out of range (RTC_NOINIT_ATTR garbage
@@ -70,6 +75,9 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
   // (common at the 10 MHz low-power clock) HWCDC keeps `connected` false until its next
   // TX interrupt. write() queues without blocking in that state and re-arms that interrupt.
   logSerial.print(buf);
+#endif
+#if CROSSPOINT_OTG_SERIAL_LOG
+  if (logMirror) logMirror(buf, strnlen(buf, sizeof(buf)));
 #endif
   addToLogRingBuffer(buf);
 }

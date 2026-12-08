@@ -57,6 +57,7 @@
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "platform/OtgSerialLog.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
@@ -634,6 +635,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   display.deepSleep();
   Storage.prepareForDeepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
+  otg_serial_log::end();
 
   powerManager.startDeepSleep(gpio, wakeOnHeldButton);
 }
@@ -680,6 +682,7 @@ void setupDisplayAndFonts(bool seamless = false) {
 
 void setup() {
   BoardConfig::holdPowerRails();
+  otg_serial_log::beginCapture();
 
 #ifdef ENABLE_SERIAL_LOG
 #ifdef CROSSPOINT_WAIT_FOR_USB_SERIAL
@@ -768,6 +771,7 @@ void setup() {
   }
 
   HalSystem::checkPanic();
+  otg_serial_log::begin(/*allowed=*/!recoveryFirmwareMode);
 
   APP_STATE.loadFromFile();
   const bool isSleepWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;

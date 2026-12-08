@@ -41,6 +41,12 @@ static HardwareSerial& logSerial = Serial;
 
 void logPrintf(const char* level, const char* origin, const char* format, ...);
 
+#if CROSSPOINT_OTG_SERIAL_LOG
+// Receives each formatted log line as well; used by src/platform/OtgSerialLog.
+using LogMirror = void (*)(const char* line, size_t len);
+void setLogMirror(LogMirror mirror);
+#endif
+
 #ifdef ENABLE_SERIAL_LOG
 #if LOG_LEVEL >= 0
 #define LOG_ERR(origin, format, ...) logPrintf("ERR", origin, format "\n", ##__VA_ARGS__)
