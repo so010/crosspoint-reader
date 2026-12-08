@@ -1,0 +1,5 @@
+add_executable(HaDashboardModelTest HaDashboardModelTest.cpp ${REPO_ROOT}/src/ha/HaDashboardModel.cpp)
+target_include_directories(HaDashboardModelTest PRIVATE ${REPO_ROOT}/src)
+target_compile_definitions(HaDashboardModelTest PRIVATE CROSSPOINT_HA_DASHBOARD=1)
+target_link_libraries(HaDashboardModelTest PRIVATE crosspoint_test_common plugin_event_budget_arduinojson GTest::gtest_main)
+gtest_discover_tests(HaDashboardModelTest)

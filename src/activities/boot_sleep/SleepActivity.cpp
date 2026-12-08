@@ -29,6 +29,7 @@
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "ha/HaDashboardPower.h"
 #include "images/Logo120.h"
 #include "images/MoonIcon.h"
 
@@ -736,7 +737,8 @@ void SleepActivity::onEnter() {
   const bool renderQuickResume =
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
       (fromTimeout &&
-       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT);
+       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT) ||
+      ha::sleepKeepsDashboard();
 
   if (renderQuickResume) {
     // Quick Resume keeps the current frame as-is, so the driver's inversion

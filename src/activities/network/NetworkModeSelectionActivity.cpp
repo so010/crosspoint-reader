@@ -28,7 +28,8 @@ constexpr ModeRow MODE_ROWS[] = {
     {NetworkMode::USB_DRIVE, StrId::STR_USB_DRIVE, StrId::STR_USB_DRIVE_DESC, UIIcon::Usb},
 #endif
 };
-static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) == NetworkModeSelectionActivity::MAX_ITEM_COUNT);
+static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) ==
+              NetworkModeSelectionActivity::MAX_ITEM_COUNT - NetworkModeSelectionActivity::HA_ROWS);
 }  // namespace
 
 NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -48,6 +49,16 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
     rowModes_[rowCount_] = row.mode;
     rowItems_[rowCount_++] = item;
   }
+#if CROSSPOINT_HA_DASHBOARD
+  // English only, like the dashboard itself: it adds no I18n keys to other builds.
+  fui::ListItem item;
+  item.label = "Home Assistant";
+  item.subtitle = "Show your Home Assistant dashboard";
+  item.icon = listIconFor(UIIcon::Blocks, 32);
+  item.actionValue = static_cast<int16_t>(rowCount_);
+  rowModes_[rowCount_] = NetworkMode::HOME_ASSISTANT;
+  rowItems_[rowCount_++] = item;
+#endif
 }
 
 int NetworkModeSelectionActivity::listCount() const { return rowCount_; }

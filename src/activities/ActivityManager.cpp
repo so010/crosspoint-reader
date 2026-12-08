@@ -27,6 +27,9 @@
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
+#if CROSSPOINT_HA_DASHBOARD
+#include "ha/HaDashboardActivity.h"
+#endif
 #include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
@@ -305,6 +308,17 @@ void ActivityManager::goToUsbDrive() {
   LOG_ERR("ACT", "USB Drive requested in a build without USB Drive capability");
 #endif
 }
+
+#if CROSSPOINT_HA_DASHBOARD
+void ActivityManager::goToHaDashboard() {
+  auto activity = makeUniqueNoThrow<HaDashboardActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: Home Assistant dashboard");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+#endif
 
 void ActivityManager::goToSettings(const SettingsSection openSection) {
   replaceActivity(std::make_unique<SettingsListActivity>(renderer, mappedInput, openSection));

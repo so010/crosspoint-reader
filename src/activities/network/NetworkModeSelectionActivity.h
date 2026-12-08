@@ -4,7 +4,7 @@
 
 #include "activities/UiListActivity.h"
 
-enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIVE, OPDS_BROWSER };
+enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIVE, OPDS_BROWSER, HOME_ASSISTANT };
 
 /**
  * NetworkModeSelectionActivity presents the user with a choice:
@@ -14,6 +14,7 @@ enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIV
  * - "OPDS Browser" - Browse OPDS catalogs, or add a server when none is configured.
  *   Hidden while Home shows it (plugins off and a server configured).
  * - "USB Drive" - Expose the SD card over USB (boards with USB mass storage)
+ * - "Home Assistant" - Dashboard (builds with CROSSPOINT_HA_DASHBOARD)
  *
  * The onModeSelected callback is called with the user's choice.
  * The onCancel callback is called if the user presses back.
@@ -24,10 +25,15 @@ class NetworkModeSelectionActivity final : public UiListActivity {
  public:
   explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
-#if FREEINK_CAP_USB_MSC
-  static constexpr int MAX_ITEM_COUNT = 5;
+#if CROSSPOINT_HA_DASHBOARD
+  static constexpr int HA_ROWS = 1;
 #else
-  static constexpr int MAX_ITEM_COUNT = 4;
+  static constexpr int HA_ROWS = 0;
+#endif
+#if FREEINK_CAP_USB_MSC
+  static constexpr int MAX_ITEM_COUNT = 5 + HA_ROWS;
+#else
+  static constexpr int MAX_ITEM_COUNT = 4 + HA_ROWS;
 #endif
 
   void onModeSelected(NetworkMode mode);
