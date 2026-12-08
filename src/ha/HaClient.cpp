@@ -25,6 +25,9 @@ constexpr size_t SUBSCRIBE_BATCH = 8;
 constexpr uint8_t MAX_LOADING_DROPS = 2;
 // Lovelace nests views, sections, grids and stacks.
 constexpr uint8_t MAX_JSON_NESTING = 24;
+// Home Assistant answers a service call when the service returns, which is
+// at once for most; a slow integration can take a few seconds.
+constexpr unsigned long CALL_TIMEOUT_MS = 10000;
 
 }  // namespace
 
@@ -48,7 +51,33 @@ void HaClient::end() {
 }
 
 void HaClient::loop() {
-  if (!stopped) socket.loop();
+  if (stopped) return;
+  socket.loop();
+  if (pendingCallId != 0 && millis() - callSentMs >= CALL_TIMEOUT_MS) finishCall(false, "no reply");
+}
+
+bool HaClient::callService(const HaServiceCall& call) {
+  if (linkState != LinkState::Live || pendingCallId != 0) return false;
+  JsonDocument request;
+  const uint32_t id = nextId++;
+  request["id"] = id;
+  request["type"] = "call_service";
+  request["domain"] = call.domain;
+  request["service"] = call.service;
+  request["target"]["entity_id"] = call.entityId;
+  if (!call.option.empty()) request["service_data"]["option"] = call.option;
+  if (!send(request)) return false;
+  pendingCallId = id;
+  callSentMs = millis();
+  LOG_INF("HA", "Call %s.%s for %s", call.domain.c_str(), call.service.c_str(), call.entityId.c_str());
+  return true;
+}
+
+void HaClient::finishCall(const bool success, const char* error) {
+  pendingCallId = 0;
+  callOutcome = success ? CallOutcome::Done : CallOutcome::Failed;
+  callErrorText = success ? "" : (*error ? error : "error");
+  if (!success) LOG_ERR("HA", "Call failed: %s", error);
 }
 
 void HaClient::onSocketEvent(const WStype_t type, const uint8_t* payload, const size_t length) {
@@ -90,6 +119,8 @@ void HaClient::onMessage(const char* text, const size_t length) {
   } else if (strcmp(type, "result") == 0) {
     if (id == configId) {
       onConfigResult(doc.as<JsonVariantConst>());
+    } else if (id != 0 && id == pendingCallId) {
+      finishCall(doc["success"] | false, doc["error"]["message"] | "");
     } else if (isSubscription(id) && !(doc["success"] | false)) {
       // Its rows keep showing "..."; the other batches still go live.
       LOG_ERR("HA", "Subscription %u failed: %s", static_cast<unsigned>(id), doc["error"]["message"] | "");
@@ -151,6 +182,7 @@ void HaClient::onConfigResult(JsonVariantConst reply) {
 void HaClient::onDisconnected() {
   if (stopped) return;
   LOG_INF("HA", "Disconnected");
+  if (pendingCallId != 0) finishCall(false, "connection lost");
   if (linkState == LinkState::Loading && ++loadingDrops >= MAX_LOADING_DROPS) {
     stop(LinkState::DashboardError, DashboardProblem::TooLarge);
     return;

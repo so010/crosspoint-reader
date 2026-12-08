@@ -29,12 +29,16 @@ constexpr const char* TEXT_UNREACHABLE = "Cannot reach Home Assistant. Still try
 constexpr const char* TEXT_AUTH_FAILED = "Home Assistant rejected the token";
 constexpr const char* TEXT_NOT_FOUND = "Dashboard not found";
 constexpr const char* TEXT_AUTO =
-    "This dashboard is auto-generated. Put the URL path of one you created in the settings file.";
+    "Home Assistant generates this dashboard. Use one you built, or take control of this one in Home Assistant.";
 constexpr const char* TEXT_EMPTY = "This dashboard shows no entities";
 constexpr const char* TEXT_TOO_LARGE = "Could not load the dashboard. It may be too large (over 15 KB).";
 constexpr const char* TEXT_RECONNECTING = "Reconnecting...";
 constexpr const char* TEXT_PREV_VIEW = "Prev view";
 constexpr const char* TEXT_NEXT_VIEW = "Next view";
+constexpr const char* TEXT_NOT_CONNECTED = "Not connected";
+constexpr const char* TEXT_FAILED = "Failed: ";
+constexpr const char* TEXT_NOT_SENT = "not sent";
+constexpr const char* TEXT_BUSY = "Busy, try again";
 
 // Failed connection attempts before the screen says the server is unreachable.
 constexpr uint8_t UNREACHABLE_AFTER = 3;
@@ -42,6 +46,11 @@ constexpr uint8_t UNREACHABLE_AFTER = 3;
 constexpr unsigned long VALUE_PAINT_INTERVAL_MS = 5000;
 // Every Nth paint is a half refresh, to clear the ghosting of fast updates.
 constexpr uint8_t CLEAN_REFRESH_EVERY = 20;
+// How long an action's result stays in the header.
+constexpr unsigned long STATUS_MS = 4000;
+// How long after a toggle or select its row is watched to paint the change at
+// once; matches the client's 10 s wait for a reply.
+constexpr unsigned long FLUSH_WINDOW_MS = 10000;
 }  // namespace
 
 HaDashboardActivity::HaDashboardActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -124,17 +133,35 @@ void HaDashboardActivity::pollClient() {
     WiFi.mode(WIFI_OFF);
     return;
   }
-  if (!showingRows && !unreachableShown && client->connectFailures() >= UNREACHABLE_AFTER) {
+  if (mode == Mode::Message && !unreachableShown && client->connectFailures() >= UNREACHABLE_AFTER) {
     unreachableShown = true;
     showMessage(TEXT_UNREACHABLE, config.host + ":" + std::to_string(config.port));
   }
   const bool newLayout = client->takeLayoutChanged();
+  // The watched row's position means nothing in a reloaded dashboard.
+  if (newLayout) flushRow = -1;
   if (client->takeValuesChanged()) valuesPending = true;
+  switch (client->takeCallOutcome()) {
+    case ha::CallOutcome::Done:
+      if (announceDone) setStatus(tr(STR_DONE));
+      break;
+    case ha::CallOutcome::Failed:
+      flushRow = -1;
+      setStatus(std::string(TEXT_FAILED) + client->callError());
+      break;
+    case ha::CallOutcome::None:
+      break;
+  }
+  // A status waits while the option list shows; closing it restarts the time.
+  const bool statusExpired = mode != Mode::Picker && !statusText.empty() && millis() - statusSinceMs >= STATUS_MS;
+  if (statusExpired) statusText.clear();
+  if (flushRow >= 0 && millis() - flushSinceMs >= FLUSH_WINDOW_MS) flushRow = -1;
   const bool reconnecting = client->reconnecting();
   const bool becameLive = state == ha::LinkState::Live && !shownLive;
   shownLive = state == ha::LinkState::Live;
-  const bool valuesDue = valuesPending && millis() - lastValuePaintMs >= VALUE_PAINT_INTERVAL_MS;
-  if (newLayout || (showingRows && (becameLive || valuesDue || reconnecting != shownReconnecting))) {
+  const bool valuesDue = valuesPending && (actedRowChanged() || millis() - lastValuePaintMs >= VALUE_PAINT_INTERVAL_MS);
+  if (newLayout ||
+      (mode != Mode::Message && (becameLive || valuesDue || statusExpired || reconnecting != shownReconnecting))) {
     valuesPending = false;
     lastValuePaintMs = millis();
     publishRows(newLayout);
@@ -142,10 +169,21 @@ void HaDashboardActivity::pollClient() {
   shownReconnecting = reconnecting;
 }
 
+bool HaDashboardActivity::actedRowChanged() const {
+  if (flushRow < 0) return false;
+  const std::vector<ha::HaView>& views = model.views();
+  if (view >= views.size() || flushBefore.modelRow >= views[view].rows.size()) return false;
+  bool on = false;
+  const bool isSwitch = model.rowSwitch(view, flushBefore.modelRow, on);
+  return isSwitch != flushBefore.isSwitch || on != flushBefore.on ||
+         model.rowValue(view, flushBefore.modelRow) != flushBefore.value;
+}
+
 bool HaDashboardActivity::handleCustomInput() {
   pollClient();
   const size_t viewCount = model.views().size();
-  if (!showingRows || viewCount < 2) return false;
+  // In the option list, Left/Right move the selection like on any list.
+  if (mode != Mode::Rows || viewCount < 2) return false;
   const bool next = mappedInput.wasPressed(MappedInputManager::Button::Right);
   if (next || mappedInput.wasPressed(MappedInputManager::Button::Left)) {
     view = (view + (next ? 1 : viewCount - 1)) % viewCount;
@@ -162,11 +200,13 @@ void HaDashboardActivity::showMessage(const char* title, std::string detail) {
     RenderLock lock;
     messageTitle = title;
     messageDetail = std::move(detail);
-    showingRows = false;
+    mode = Mode::Message;
     items.clear();
     rows.clear();
+    std::vector<std::string>().swap(pickerOptions);
     header = TEXT_TITLE;
   }
+  flushRow = -1;
   requestUpdate();
 }
 
@@ -193,7 +233,9 @@ void HaDashboardActivity::showProblem() {
   }
 }
 
-void HaDashboardActivity::publishRows(const bool newLayout) {
+void HaDashboardActivity::publishRows(const bool newLayout, const bool force) {
+  // Rows wait while the option list shows; closing it publishes them.
+  if (mode == Mode::Picker && !newLayout && !force) return;
   const std::vector<ha::HaView>& views = model.views();
   if (views.empty()) return;
   if (view >= views.size()) view = 0;
@@ -212,14 +254,18 @@ void HaDashboardActivity::publishRows(const bool newLayout) {
     row.label = model.rowLabel(view, i);
     row.value = model.rowValue(view, i);
     row.isSwitch = model.rowSwitch(view, i, row.on);
+    row.modelRow = i;
+    row.action = model.rowAction(view, i);
     next.push_back(std::move(row));
   }
+  if (newLayout || actedRowChanged()) flushRow = -1;
   std::string nextHeader = headerText();
   // Changes to entities on other views, or to values that format the same, need no e-ink update.
-  if (!newLayout && showingRows && next == rows && nextHeader == header) return;
+  if (!newLayout && !force && mode == Mode::Rows && next == rows && nextHeader == header) return;
 
   {
     RenderLock lock;
+    const bool fromPicker = mode == Mode::Picker;
     rows = std::move(next);
     items.assign(rows.size(), fui::ListItem{});
     for (size_t i = 0; i < rows.size(); ++i) {
@@ -233,13 +279,135 @@ void HaDashboardActivity::publishRows(const bool newLayout) {
     }
     header = std::move(nextHeader);
     multipleViews = views.size() > 1;
-    showingRows = true;
+    mode = Mode::Rows;
+    if (fromPicker) {
+      // A tap that opened or chose in the option list must not flash a row.
+      app.clearTapFlash();
+      std::vector<std::string>().swap(pickerOptions);
+    }
     if (newLayout) nav.requestSelection(0);
   }
   requestUpdate();
 }
 
+void HaDashboardActivity::activateIndex(const int index) {
+  if (index < 0) return;
+  switch (mode) {
+    case Mode::Picker:
+      chooseOption(static_cast<size_t>(index));
+      break;
+    case Mode::Rows:
+      if (static_cast<size_t>(index) < rows.size()) runAction(static_cast<size_t>(index));
+      break;
+    case Mode::Message:
+      break;
+  }
+}
+
+void HaDashboardActivity::onBackButton() {
+  if (mode == Mode::Picker) {
+    closePicker();
+  } else {
+    finish();
+  }
+}
+
+void HaDashboardActivity::runAction(const size_t listIndex) {
+  const size_t modelRow = rows[listIndex].modelRow;
+  const bool shownOn = rows[listIndex].on;
+  const ha::RowAction action = model.rowAction(view, modelRow);
+  // Act only as the screen shows: a row whose kind changed since the last paint waits for the next one.
+  if (action == ha::RowAction::None || action != rows[listIndex].action) return;
+  if (!client || client->state() != ha::LinkState::Live) {
+    setStatus(TEXT_NOT_CONNECTED);
+    return;
+  }
+  if (action == ha::RowAction::Select) {
+    openPicker(listIndex);
+    return;
+  }
+  ha::HaServiceCall call;
+  if (!model.rowCall(view, modelRow, shownOn, call)) return;
+  sendCall(call, action == ha::RowAction::Press, action == ha::RowAction::Toggle ? static_cast<int>(listIndex) : -1);
+}
+
+void HaDashboardActivity::openPicker(const size_t listIndex) {
+  const size_t modelRow = rows[listIndex].modelRow;
+  const std::vector<std::string>& options = model.rowOptions(view, modelRow);
+  if (options.empty() || !model.rowCall(view, modelRow, false, pickerCall)) return;
+  pickerReturnRow = listIndex;
+  const std::string current = model.rowState(view, modelRow);
+  {
+    RenderLock lock;
+    pickerOptions = options;
+    items.assign(pickerOptions.size(), fui::ListItem{});
+    int currentIndex = 0;
+    for (size_t i = 0; i < pickerOptions.size(); ++i) {
+      items[i].label = pickerOptions[i].c_str();
+      items[i].actionValue = static_cast<int16_t>(i);
+      items[i].bold = pickerOptions[i] == current;
+      if (items[i].bold) currentIndex = static_cast<int>(i);
+    }
+    header = rows[listIndex].label;
+    mode = Mode::Picker;
+    app.clearTapFlash();
+    nav.requestSelection(currentIndex);
+  }
+  requestUpdate();
+}
+
+void HaDashboardActivity::closePicker() {
+  // A status that arrived while the list showed gets its full time on the rows.
+  if (!statusText.empty()) statusSinceMs = millis();
+  publishRows(false, true);
+  RenderLock lock;
+  nav.requestSelection(static_cast<int>(pickerReturnRow));
+}
+
+void HaDashboardActivity::chooseOption(const size_t optionIndex) {
+  if (optionIndex >= pickerOptions.size()) return;
+  ha::HaServiceCall call = pickerCall;
+  call.option = pickerOptions[optionIndex];
+  closePicker();
+  if (pickerReturnRow >= rows.size()) return;
+  // Choosing the current option changes nothing.
+  if (call.option == model.rowState(view, rows[pickerReturnRow].modelRow)) return;
+  if (!client || client->state() != ha::LinkState::Live) {
+    setStatus(TEXT_NOT_CONNECTED);
+    return;
+  }
+  sendCall(call, false, static_cast<int>(pickerReturnRow));
+}
+
+void HaDashboardActivity::sendCall(const ha::HaServiceCall& call, const bool announce, const int flushListRow) {
+  // One call at a time; nothing is queued.
+  if (client->callPending()) {
+    setStatus(TEXT_BUSY);
+    return;
+  }
+  if (!client->callService(call)) {
+    setStatus(std::string(TEXT_FAILED) + TEXT_NOT_SENT);
+    return;
+  }
+  announceDone = announce;
+  if (flushListRow >= 0 && static_cast<size_t>(flushListRow) < rows.size()) {
+    flushRow = flushListRow;
+    flushBefore = rows[flushListRow];
+    flushSinceMs = millis();
+  } else {
+    flushRow = -1;
+  }
+}
+
+void HaDashboardActivity::setStatus(std::string text) {
+  statusText = std::move(text);
+  statusSinceMs = millis();
+  if (mode == Mode::Rows) publishRows(false);
+}
+
 std::string HaDashboardActivity::headerText() const {
+  // An action's result outranks "Reconnecting...", which it often explains.
+  if (!statusText.empty()) return statusText;
   if (client && client->reconnecting()) return TEXT_RECONNECTING;
   const std::vector<ha::HaView>& views = model.views();
   std::string title = views[view].title.empty() ? std::string(TEXT_TITLE) : views[view].title;
@@ -247,13 +415,13 @@ std::string HaDashboardActivity::headerText() const {
   return title;
 }
 
-int HaDashboardActivity::listCount() const { return showingRows ? static_cast<int>(items.size()) : 0; }
+int HaDashboardActivity::listCount() const { return mode == Mode::Message ? 0 : static_cast<int>(items.size()); }
 
 void HaDashboardActivity::buildScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   screen.setContentMarginFromScreen(fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight), 0,
                                                 static_cast<int16_t>(metrics.buttonHintsHeight), 0});
-  if (!showingRows) {
+  if (mode == Mode::Message) {
     if (messageDetail.empty()) {
       catalogCenteredBlock(screen, {{messageTitle.c_str(), true}});
     } else {
@@ -272,8 +440,24 @@ void HaDashboardActivity::buildScreen(UiScreen& screen) {
 }
 
 void HaDashboardActivity::drawFooter() {
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", multipleViews ? TEXT_PREV_VIEW : tr(STR_DIR_UP),
-                                            multipleViews ? TEXT_NEXT_VIEW : tr(STR_DIR_DOWN));
+  bool canConfirm = false;
+  switch (mode) {
+    case Mode::Picker:
+      canConfirm = true;
+      break;
+    case Mode::Rows: {
+      const int selected = nav.selected;
+      canConfirm =
+          selected >= 0 && static_cast<size_t>(selected) < rows.size() && rows[selected].action != ha::RowAction::None;
+      break;
+    }
+    case Mode::Message:
+      break;
+  }
+  const bool viewKeys = multipleViews && mode == Mode::Rows;
+  const auto labels =
+      mappedInput.mapLabels(tr(STR_BACK), canConfirm ? tr(STR_SELECT) : "", viewKeys ? TEXT_PREV_VIEW : tr(STR_DIR_UP),
+                            viewKeys ? TEXT_NEXT_VIEW : tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 

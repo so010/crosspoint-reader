@@ -139,3 +139,108 @@ TEST(HaDashboardModel, StrategyAndEmptyDashboards) {
   EXPECT_EQ(model.loadConfig(parse(R"({"views": [{"cards": []}]})").as<JsonVariantConst>()),
             ha::ConfigResult::NoEntities);
 }
+
+namespace {
+
+constexpr const char* ACTIONS_CONFIG = R"({"views": [{"cards": [{"type": "entities", "entities": [
+  "light.desk", "switch.kettle", "fan.hood", "script.descale", "scene.evening", "button.restart",
+  "input_button.ring", "select.mode", "input_select.profile", "select.empty", "sensor.temperature"
+]}]}]})";
+
+constexpr const char* ACTION_STATES = R"({"a": {
+  "light.desk": {"s": "on", "a": {"friendly_name": "Desk"}},
+  "switch.kettle": {"s": "off", "a": {"friendly_name": "Kettle"}},
+  "fan.hood": {"s": "unavailable", "a": {"friendly_name": "Hood"}},
+  "script.descale": {"s": "off", "a": {"friendly_name": "Descale"}},
+  "scene.evening": {"s": "2026-12-08T18:00:00+00:00", "a": {"friendly_name": "Evening"}},
+  "button.restart": {"s": "unknown", "a": {"friendly_name": "Restart"}},
+  "input_button.ring": {"s": "2026-12-08T18:00:00+00:00", "a": {"friendly_name": "Ring"}},
+  "select.mode": {"s": "Brew", "a": {"friendly_name": "Mode", "options": ["Standby", "Brew", "Steam"]}},
+  "input_select.profile": {"s": "A", "a": {"friendly_name": "Profile", "options": ["A", "B"]}},
+  "select.empty": {"s": "x", "a": {"friendly_name": "Empty"}},
+  "sensor.temperature": {"s": "21", "a": {"friendly_name": "Temperature", "options": ["ignored"]}}
+}})";
+
+ha::HaDashboardModel actionModel() {
+  ha::HaDashboardModel model;
+  EXPECT_EQ(model.loadConfig(parse(ACTIONS_CONFIG).as<JsonVariantConst>()), ha::ConfigResult::Ok);
+  EXPECT_TRUE(model.applyEvent(parse(ACTION_STATES).as<JsonVariantConst>()));
+  return model;
+}
+
+// shownOn: what the screen shows for the row, as the activity passes it.
+std::string callOf(const ha::HaDashboardModel& model, const size_t row, const bool shownOn = false) {
+  ha::HaServiceCall call;
+  if (!model.rowCall(0, row, shownOn, call)) return "none";
+  EXPECT_EQ(call.entityId, model.views()[0].rows[row].entityId);
+  EXPECT_TRUE(call.option.empty());
+  return call.domain + "." + call.service;
+}
+
+}  // namespace
+
+TEST(HaDashboardModel, ActionsFollowTheDomainAndState) {
+  const auto model = actionModel();
+  using ha::RowAction;
+  EXPECT_EQ(model.rowAction(0, 0), RowAction::Toggle);
+  EXPECT_EQ(model.rowAction(0, 1), RowAction::Toggle);
+  EXPECT_EQ(model.rowAction(0, 2), RowAction::None);  // unavailable
+  EXPECT_EQ(model.rowAction(0, 3), RowAction::Press);
+  EXPECT_EQ(model.rowAction(0, 4), RowAction::Press);
+  EXPECT_EQ(model.rowAction(0, 5), RowAction::Press);  // never pressed: state unknown
+  EXPECT_EQ(model.rowAction(0, 6), RowAction::Press);
+  EXPECT_EQ(model.rowAction(0, 7), RowAction::Select);
+  EXPECT_EQ(model.rowAction(0, 8), RowAction::Select);
+  EXPECT_EQ(model.rowAction(0, 9), RowAction::None);  // no options
+  EXPECT_EQ(model.rowAction(0, 10), RowAction::None);
+
+  // Explicit on/off from the shown state, so a second press repeats rather than undoes.
+  EXPECT_EQ(callOf(model, 0, true), "light.turn_off");
+  EXPECT_EQ(callOf(model, 1, false), "switch.turn_on");
+  // The screen can lag the model by up to 5 s: the shown state decides.
+  EXPECT_EQ(callOf(model, 0, false), "light.turn_on");
+  EXPECT_EQ(callOf(model, 1, true), "switch.turn_off");
+  EXPECT_EQ(callOf(model, 2), "none");
+  EXPECT_EQ(callOf(model, 3), "script.turn_on");
+  EXPECT_EQ(callOf(model, 4), "scene.turn_on");
+  EXPECT_EQ(callOf(model, 5), "button.press");
+  EXPECT_EQ(callOf(model, 6), "input_button.press");
+  EXPECT_EQ(callOf(model, 7), "select.select_option");
+  EXPECT_EQ(callOf(model, 8), "input_select.select_option");
+  EXPECT_EQ(callOf(model, 10), "none");
+}
+
+TEST(HaDashboardModel, PressRowsShowWhatConfirmDoes) {
+  const auto model = actionModel();
+  EXPECT_EQ(model.rowValue(0, 2), "unavailable");
+  EXPECT_EQ(model.rowValue(0, 3), "Run");
+  EXPECT_EQ(model.rowValue(0, 4), "Activate");
+  EXPECT_EQ(model.rowValue(0, 5), "Press");
+  EXPECT_EQ(model.rowValue(0, 6), "Press");
+  EXPECT_EQ(model.rowValue(0, 7), "Brew");
+
+  auto running = actionModel();
+  EXPECT_TRUE(running.applyEvent(parse(R"({"c": {"script.descale": {"+": {"s": "on"}}}})").as<JsonVariantConst>()));
+  EXPECT_EQ(running.rowValue(0, 3), "Running");
+}
+
+TEST(HaDashboardModel, OptionsFollowAddsChangesAndRemoves) {
+  auto model = actionModel();
+  EXPECT_EQ(model.rowOptions(0, 7), (std::vector<std::string>{"Standby", "Brew", "Steam"}));
+  EXPECT_EQ(model.rowState(0, 7), "Brew");
+  EXPECT_TRUE(model.rowOptions(0, 10).empty());  // only select domains keep options
+
+  EXPECT_TRUE(
+      model.applyEvent(parse(R"({"c": {"select.mode": {"+": {"s": "Steam", "a": {"options": ["Brew", "Steam"]}}}}})")
+                           .as<JsonVariantConst>()));
+  EXPECT_EQ(model.rowOptions(0, 7), (std::vector<std::string>{"Brew", "Steam"}));
+  EXPECT_EQ(model.rowState(0, 7), "Steam");
+
+  // The same options again are no change.
+  EXPECT_FALSE(model.applyEvent(
+      parse(R"({"c": {"select.mode": {"+": {"a": {"options": ["Brew", "Steam"]}}}}})").as<JsonVariantConst>()));
+
+  EXPECT_TRUE(model.applyEvent(parse(R"({"c": {"select.mode": {"-": {"a": ["options"]}}}})").as<JsonVariantConst>()));
+  EXPECT_TRUE(model.rowOptions(0, 7).empty());
+  EXPECT_EQ(model.rowAction(0, 7), ha::RowAction::None);
+}

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 
 namespace ha {
 
@@ -12,6 +13,10 @@ namespace {
 // Stacks and grids nest cards; deeper configs are cut off rather than recursed.
 constexpr size_t MAX_CARD_DEPTH = 12;
 constexpr const char* SWITCH_DOMAINS[] = {"light", "switch", "input_boolean", "fan"};
+constexpr const char* PRESS_DOMAINS[] = {"script", "scene", "button", "input_button"};
+constexpr const char* SELECT_DOMAINS[] = {"select", "input_select"};
+// Options past this are left out: a longer list is not usable with page buttons.
+constexpr size_t MAX_OPTIONS = 64;
 
 bool hasEntity(const HaView& view, const char* entityId) {
   return std::any_of(view.rows.begin(), view.rows.end(),
@@ -61,10 +66,12 @@ void pruneEmptyHeadings(HaView& view) {
   view.rows = std::move(kept);
 }
 
-bool isSwitchDomain(const std::string& entityId) {
-  const size_t dot = entityId.find('.');
-  return std::any_of(std::begin(SWITCH_DOMAINS), std::end(SWITCH_DOMAINS),
-                     [&](const char* domain) { return entityId.compare(0, dot, domain) == 0; });
+std::string_view domainOf(const std::string_view entityId) { return entityId.substr(0, entityId.find('.')); }
+
+template <size_t N>
+bool inDomains(const std::string_view entityId, const char* const (&domains)[N]) {
+  const std::string_view domain = domainOf(entityId);
+  return std::any_of(std::begin(domains), std::end(domains), [&](const char* name) { return domain == name; });
 }
 
 void setIfChanged(std::string& field, const char* value, bool& changed) {
@@ -72,6 +79,20 @@ void setIfChanged(std::string& field, const char* value, bool& changed) {
   field = value;
   changed = true;
 }
+
+void setOptions(std::vector<std::string>& field, JsonArrayConst values, bool& changed) {
+  std::vector<std::string> next;
+  next.reserve(std::min<size_t>(values.size(), MAX_OPTIONS));
+  for (JsonVariantConst value : values) {
+    if (next.size() >= MAX_OPTIONS) break;
+    if (value.is<const char*>()) next.emplace_back(value.as<const char*>());
+  }
+  if (next == field) return;
+  field = std::move(next);
+  changed = true;
+}
+
+const std::vector<std::string> NO_OPTIONS;
 
 }  // namespace
 
@@ -103,6 +124,9 @@ bool HaDashboardModel::applyEvent(JsonVariantConst event) {
     setIfChanged(entity.state, added.value()["s"] | "", changed);
     setIfChanged(entity.unit, attributes["unit_of_measurement"] | "", changed);
     setIfChanged(entity.friendlyName, attributes["friendly_name"] | "", changed);
+    if (inDomains(added.key().c_str(), SELECT_DOMAINS)) {
+      setOptions(entity.options, attributes["options"].as<JsonArrayConst>(), changed);
+    }
   }
   for (JsonPairConst diff : event["c"].as<JsonObjectConst>()) {
     const auto it = states.find(diff.key().c_str());
@@ -117,10 +141,14 @@ bool HaDashboardModel::applyEvent(JsonVariantConst event) {
     if (attributes["friendly_name"].is<const char*>()) {
       setIfChanged(entity.friendlyName, attributes["friendly_name"].as<const char*>(), changed);
     }
+    if (attributes["options"].is<JsonArrayConst>() && inDomains(it->first, SELECT_DOMAINS)) {
+      setOptions(entity.options, attributes["options"].as<JsonArrayConst>(), changed);
+    }
     for (JsonVariantConst removed : diff.value()["-"]["a"].as<JsonArrayConst>()) {
       const char* key = removed | "";
       if (strcmp(key, "unit_of_measurement") == 0) setIfChanged(entity.unit, "", changed);
       if (strcmp(key, "friendly_name") == 0) setIfChanged(entity.friendlyName, "", changed);
+      if (strcmp(key, "options") == 0) setOptions(entity.options, JsonArrayConst(), changed);
     }
   }
   for (JsonVariantConst removed : event["r"].as<JsonArrayConst>()) {
@@ -195,6 +223,12 @@ std::string HaDashboardModel::rowValue(const size_t view, const size_t row) cons
   if (entry.entityId.empty()) return {};
   const HaEntityState* entity = stateOf(entry.entityId);
   if (!entity) return "...";
+  if (rowAction(view, row) == RowAction::Press) {
+    // A scene's or button's state is the time it last ran; show what Confirm does.
+    const std::string_view domain = domainOf(entry.entityId);
+    if (domain == "script") return entity->state == "on" ? "Running" : "Run";
+    return domain == "scene" ? "Activate" : "Press";
+  }
   if (entity->state == "unknown") return "--";
   if (entity->unit.empty()) return entity->state;
   return entity->state + " " + entity->unit;
@@ -202,11 +236,57 @@ std::string HaDashboardModel::rowValue(const size_t view, const size_t row) cons
 
 bool HaDashboardModel::rowSwitch(const size_t view, const size_t row, bool& on) const {
   const HaRow& entry = viewList[view].rows[row];
-  if (entry.entityId.empty() || !isSwitchDomain(entry.entityId)) return false;
+  if (entry.entityId.empty() || !inDomains(entry.entityId, SWITCH_DOMAINS)) return false;
   const HaEntityState* entity = stateOf(entry.entityId);
   if (!entity || (entity->state != "on" && entity->state != "off")) return false;
   on = entity->state == "on";
   return true;
+}
+
+RowAction HaDashboardModel::rowAction(const size_t view, const size_t row) const {
+  const HaRow& entry = viewList[view].rows[row];
+  if (entry.entityId.empty()) return RowAction::None;
+  const HaEntityState* entity = stateOf(entry.entityId);
+  if (!entity || entity->state == "unavailable") return RowAction::None;
+  if (inDomains(entry.entityId, SWITCH_DOMAINS)) {
+    return entity->state == "on" || entity->state == "off" ? RowAction::Toggle : RowAction::None;
+  }
+  if (inDomains(entry.entityId, PRESS_DOMAINS)) return RowAction::Press;
+  if (inDomains(entry.entityId, SELECT_DOMAINS) && !entity->options.empty()) return RowAction::Select;
+  return RowAction::None;
+}
+
+bool HaDashboardModel::rowCall(const size_t view, const size_t row, const bool shownOn, HaServiceCall& call) const {
+  const RowAction action = rowAction(view, row);
+  if (action == RowAction::None) return false;
+  const HaRow& entry = viewList[view].rows[row];
+  call.domain = std::string(domainOf(entry.entityId));
+  call.entityId = entry.entityId;
+  call.option.clear();
+  switch (action) {
+    case RowAction::Toggle:
+      call.service = shownOn ? "turn_off" : "turn_on";
+      break;
+    case RowAction::Press:
+      call.service = call.domain == "script" || call.domain == "scene" ? "turn_on" : "press";
+      break;
+    case RowAction::Select:
+      call.service = "select_option";
+      break;
+    case RowAction::None:
+      return false;
+  }
+  return true;
+}
+
+const std::vector<std::string>& HaDashboardModel::rowOptions(const size_t view, const size_t row) const {
+  if (rowAction(view, row) != RowAction::Select) return NO_OPTIONS;
+  return stateOf(viewList[view].rows[row].entityId)->options;
+}
+
+std::string HaDashboardModel::rowState(const size_t view, const size_t row) const {
+  const HaEntityState* entity = stateOf(viewList[view].rows[row].entityId);
+  return entity ? entity->state : std::string();
 }
 
 }  // namespace ha
