@@ -58,6 +58,13 @@ NetworkModeSelectionActivity::NetworkModeSelectionActivity(GfxRenderer& renderer
   item.actionValue = static_cast<int16_t>(rowCount_);
   rowModes_[rowCount_] = NetworkMode::HOME_ASSISTANT;
   rowItems_[rowCount_++] = item;
+  fui::ListItem remote;
+  remote.label = "HA Remote";
+  remote.subtitle = "Show Home Assistant over VNC";
+  remote.icon = listIconFor(UIIcon::Image, 32);
+  remote.actionValue = static_cast<int16_t>(rowCount_);
+  rowModes_[rowCount_] = NetworkMode::HA_REMOTE;
+  rowItems_[rowCount_++] = remote;
 #endif
 }
 

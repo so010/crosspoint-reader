@@ -9,6 +9,9 @@ upstream CrossPoint. It is only in the `x4pro-ha` build:
 pio run -e x4pro-ha
 ```
 
+The same build also has **HA Remote**, which shows the screen of a VNC server
+(see [HA Remote (VNC)](#ha-remote-vnc)).
+
 Install the resulting `firmware.bin` from the SD card with
 **Settings → System → SD Card Firmware Update**.
 
@@ -149,3 +152,88 @@ pressing twice does not undo the action.
   list their entities with the current values.
 - Fan speed, colors, cover tilt, climate low/high ranges, humidity and fan
   modes cannot be set from the device.
+
+## HA Remote (VNC)
+
+**File Transfer → HA Remote** shows the screen of a VNC server in black and
+white. It is meant for the
+[VNC Web Browser add-on](https://github.com/MindFreeze/ha-vnc-web-browser),
+which shows a Home Assistant dashboard in a browser that runs on the Home
+Assistant machine. Unlike the dashboard list above, it shows every card as the
+browser draws it, in black and white. It only shows the screen; taps and
+buttons are not sent to the browser.
+
+### Add-on settings
+
+- Set the display's `resolution` to the screen size of the device in the
+  orientation you use: `480x800` in portrait, `800x480` in landscape. A
+  smaller screen is centered. If it is larger, only its top left part is shown.
+- Set `depth` to `16`. With `8` the browser does not appear.
+- Set `vnc_password` and restart the add-on. Without a password, anyone on
+  your network can open the screen.
+- The first display listens on port 5901.
+
+### Settings file
+
+Add a `vnc` entry to `/.crosspoint/homeassistant.json`:
+
+```json
+{"vnc": {"host": "homeassistant.local", "port": 5901, "password": "<VNC password>"}}
+```
+
+- `host`: the name or IP address of the VNC server.
+- `port`: defaults to 5901.
+- `password`: the add-on's `vnc_password`, written in quotes. VNC uses only
+  its first 8 characters. Leave it out, or leave it empty, for a server
+  without a password. On first use the device replaces it with an obfuscated
+  `password_obf`, like the token.
+
+The `vnc` entry can stand alone or next to the dashboard's `url`, `token`
+and `dashboard`.
+
+### Behavior
+
+The device joins Wi-Fi (the Wi-Fi list opens if no saved network is in
+range), logs in and shows the screen. Grays are drawn as dot patterns; very
+light gray, such as the page background, becomes white. The device asks for
+changes at most once a second. A change is painted once the screen has been
+still for 1.5 seconds, or after 5 seconds while it keeps changing (for
+example during a chart animation). Every 20th paint, and every switch between
+a message and the picture, uses a slower refresh that clears ghosting.
+
+**Back** leaves the screen. The picture fills the whole screen, so there is
+no header with a Back arrow: on a touch device such as the X4 Pro, swipe from
+left to right; its Home key below the screen also leaves. If Wi-Fi was used,
+the device turns Wi-Fi off and restarts to Home. While the device connects or logs in, it answers buttons
+only after a few seconds. Sleep and wake work as for the dashboard: on USB
+power the device stays awake while connected or trying to connect; on battery
+the sleep screen keeps the picture, and waking opens HA Remote again.
+
+If the server cannot be reached or the connection drops, the device shows a
+message and tries again after 5 seconds, then after 10, 20, 40 and at most 60
+seconds. A server that closes the connection is usually noticed within half a
+minute; one that disappears
+without closing it (power loss, network outage) within about a minute.
+
+### Messages
+
+| Message | Meaning |
+| --- | --- |
+| No VNC settings… | The settings file or its `vnc` entry is missing |
+| The VNC settings are invalid | The file is not valid JSON, `host` is missing, `port` is out of range, or `password_obf` is damaged |
+| Cannot reach the VNC server. Still trying... | Three connection attempts failed |
+| Connection lost. Reconnecting... | The connection dropped |
+| This address is not a VNC server | Something other than VNC answered on that port |
+| The VNC server refused the connection | The server refused the login, for example after too many failed attempts |
+| The VNC server needs a password… | The server only accepts a password and the settings have none |
+| The VNC server offers no login this device supports | Only login types other than "none" and "VNC password" are offered |
+| The VNC server rejected the password | Wrong password |
+| The VNC screen is too large… | The server screen is over 2048 pixels on a side or over 1,048,576 pixels in all |
+
+### Limits
+
+- Plain VNC on the local network: the screen and the password challenge cross
+  the network unencrypted, and the VNC password scheme is weak. Do not expose
+  the VNC port outside your network.
+- The device asks for the Hextile and CopyRect encodings at 16 bits per pixel
+  and also accepts Raw, which every VNC server can send.

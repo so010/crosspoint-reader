@@ -29,6 +29,7 @@
 #include "network/UsbDriveActivity.h"
 #if CROSSPOINT_HA_DASHBOARD
 #include "ha/HaDashboardActivity.h"
+#include "ha/HaRemoteActivity.h"
 #endif
 #include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
@@ -314,6 +315,15 @@ void ActivityManager::goToHaDashboard() {
   auto activity = makeUniqueNoThrow<HaDashboardActivity>(renderer, mappedInput);
   if (!activity) {
     LOG_ERR("ACT", "OOM: Home Assistant dashboard");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+
+void ActivityManager::goToHaRemote() {
+  auto activity = makeUniqueNoThrow<HaRemoteActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: HA Remote");
     return;
   }
   replaceActivity(std::move(activity));

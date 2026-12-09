@@ -89,6 +89,7 @@ class ActivityManager {
   void goToUsbDrive();
 #if CROSSPOINT_HA_DASHBOARD
   void goToHaDashboard();
+  void goToHaRemote();
 #endif
   // openSection jumps straight into one group (End = the section list).
   void goToSettings(SettingsSection openSection = SettingsSection::End);

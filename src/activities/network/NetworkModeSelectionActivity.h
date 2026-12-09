@@ -4,7 +4,15 @@
 
 #include "activities/UiListActivity.h"
 
-enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIVE, OPDS_BROWSER, HOME_ASSISTANT };
+enum class NetworkMode {
+  JOIN_NETWORK,
+  CONNECT_CALIBRE,
+  CREATE_HOTSPOT,
+  USB_DRIVE,
+  OPDS_BROWSER,
+  HOME_ASSISTANT,
+  HA_REMOTE
+};
 
 /**
  * NetworkModeSelectionActivity presents the user with a choice:
@@ -15,6 +23,7 @@ enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIV
  *   Hidden while Home shows it (plugins off and a server configured).
  * - "USB Drive" - Expose the SD card over USB (boards with USB mass storage)
  * - "Home Assistant" - Dashboard (builds with CROSSPOINT_HA_DASHBOARD)
+ * - "HA Remote" - Home Assistant over VNC (same builds)
  *
  * The onModeSelected callback is called with the user's choice.
  * The onCancel callback is called if the user presses back.
@@ -26,7 +35,7 @@ class NetworkModeSelectionActivity final : public UiListActivity {
   explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
 #if CROSSPOINT_HA_DASHBOARD
-  static constexpr int HA_ROWS = 1;
+  static constexpr int HA_ROWS = 2;
 #else
   static constexpr int HA_ROWS = 0;
 #endif

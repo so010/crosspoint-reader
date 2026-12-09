@@ -603,7 +603,7 @@ void enterDeepSleep(bool fromTimeout = false) {
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
       (fromTimeout &&
        SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT) ||
-      ha::sleepKeepsDashboard();
+      ha::sleepKeepsScreen();
   // Every sleep mode leaves a complete retained frame on the e-ink panel. Keep
   // it visible until the first useful reader or home paint replaces it.
   APP_STATE.showBootScreen = false;
@@ -932,8 +932,8 @@ void setup() {
   // Output polarity is resolved per render by ActivityManager (night mode
   // inverts only the reading surfaces), so nothing to restore here.
 
-  // Read once on every boot: it also clears the flag.
-  [[maybe_unused]] const bool wakeIntoDashboard = ha::takeWakeIntoDashboard();
+  // Read once on every boot: it also clears the saved screen.
+  [[maybe_unused]] const ha::Screen wakeScreen = ha::takeWakeScreen();
 
   if (recoveryFirmwareMode) {
     // Skip normal home/reader routing: jump straight into the SD firmware picker.
@@ -953,8 +953,10 @@ void setup() {
     // Back out of the WiFi rows and the user is where they left off, not on Home.
     activityManager.goToSettings(SettingsSection::Network);
 #if CROSSPOINT_HA_DASHBOARD
-  } else if (resume != BootResume::Silent && wakeIntoDashboard) {
+  } else if (resume != BootResume::Silent && wakeScreen == ha::Screen::Dashboard) {
     activityManager.goToHaDashboard();
+  } else if (resume != BootResume::Silent && wakeScreen == ha::Screen::Remote) {
+    activityManager.goToHaRemote();
 #endif
   } else if (resume == BootResume::Silent) {
     // target == home (or reader with no open book): land on home — don't fall

@@ -20,6 +20,8 @@ constexpr const char* HTTPS_PREFIX = "https://";
 // Long-lived access tokens are JWTs of about 180 characters.
 constexpr size_t MAX_TOKEN_LENGTH = 1024;
 constexpr uint16_t HA_DEFAULT_PORT = 8123;
+// The first display of the VNC Web Browser add-on.
+constexpr uint16_t VNC_DEFAULT_PORT = 5901;
 
 // "http://host[:port][/...]"; a path after the host is ignored.
 bool parseUrl(const char* url, HaConfig& out) {
@@ -65,6 +67,35 @@ ConfigStatus loadConfig(HaConfig& out) {
     if (!ok || tooLong) return ConfigStatus::Invalid;
   }
   return out.token.empty() ? ConfigStatus::Invalid : ConfigStatus::Ok;
+}
+
+ConfigStatus loadVncConfig(VncConfig& out) {
+  if (!Storage.exists(CONFIG_FILE)) return ConfigStatus::Missing;
+  JsonDocument doc;
+  if (!PersistableStoreBase::readDocFromFile(CONFIG_FILE, doc)) return ConfigStatus::Invalid;
+  JsonObject vnc = doc["vnc"];
+  if (vnc.isNull()) return ConfigStatus::Missing;
+
+  out.host = vnc["host"] | "";
+  const long port = vnc["port"] | static_cast<long>(VNC_DEFAULT_PORT);
+  if (out.host.empty() || port <= 0 || port > 65535) return ConfigStatus::Invalid;
+  out.port = static_cast<uint16_t>(port);
+
+  // An empty password means none, in either form.
+  if (vnc["password"].is<const char*>()) {
+    out.password = vnc["password"].as<const char*>();
+    vnc.remove("password");
+    vnc.remove("password_obf");
+    if (!out.password.empty()) vnc["password_obf"] = obfuscation::obfuscateToBase64(out.password);
+    if (!PersistableStoreBase::writeDocToFile(CONFIG_FILE, doc)) LOG_ERR("HA", "Could not obfuscate the VNC password");
+  } else if (vnc["password_obf"].is<const char*>() && *vnc["password_obf"].as<const char*>() != '\0') {
+    bool ok = false;
+    bool tooLong = false;
+    out.password =
+        obfuscation::deobfuscateFromBase64(vnc["password_obf"].as<const char*>(), MAX_TOKEN_LENGTH, &ok, &tooLong);
+    if (!ok || tooLong) return ConfigStatus::Invalid;
+  }
+  return ConfigStatus::Ok;
 }
 
 }  // namespace ha

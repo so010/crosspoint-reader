@@ -1,23 +1,27 @@
 #pragma once
 
-// Power rules of the Home Assistant dashboard: awake on USB power; on battery,
-// the normal auto-sleep timeout applies, the dashboard stays on screen with the
-// sleep icon, and waking returns to it.
+#include <cstdint>
+
+// Power rules of the Home Assistant screens (the dashboard and HA Remote):
+// awake on USB power; on battery, the normal auto-sleep timeout applies, the
+// screen stays on the display with the sleep icon, and waking returns to it.
 namespace ha {
 
+enum class Screen : uint8_t { None, Dashboard, Remote };
+
 #if CROSSPOINT_HA_DASHBOARD
-// Set by the dashboard activity while it is in front.
-void setDashboardOpen(bool open);
-// Called first in enterDeepSleep(): remembers in RTC memory whether the dashboard was open.
+// Set by a Home Assistant screen while it is in front.
+void setOpenScreen(Screen screen);
+// Called first in enterDeepSleep(): remembers in RTC memory which screen was open.
 void noteSleep();
-// The sleep that is starting keeps the dashboard frame (set by noteSleep()).
-bool sleepKeepsDashboard();
-// True once after a deep-sleep wake from the dashboard; clears the flag.
-bool takeWakeIntoDashboard();
+// The sleep that is starting keeps the screen's frame (set by noteSleep()).
+bool sleepKeepsScreen();
+// The screen to open after a deep-sleep wake, once; clears the note.
+Screen takeWakeScreen();
 #else
 inline void noteSleep() {}
-inline bool sleepKeepsDashboard() { return false; }
-inline bool takeWakeIntoDashboard() { return false; }
+inline bool sleepKeepsScreen() { return false; }
+inline Screen takeWakeScreen() { return Screen::None; }
 #endif
 
 }  // namespace ha

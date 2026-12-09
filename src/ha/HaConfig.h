@@ -24,4 +24,17 @@ enum class ConfigStatus { Ok, Missing, Invalid, NotHttp };
 // Reads CONFIG_FILE. A plain "token" is replaced in the file by an obfuscated "token_obf".
 ConfigStatus loadConfig(HaConfig& out);
 
+// The "vnc" entry of CONFIG_FILE, for HA Remote:
+// "vnc": {"host": "homeassistant.local", "port": 5901, "password": "<VNC password>"}
+// The port defaults to 5901 and the password may be left out;
+// "password" is replaced by an obfuscated "password_obf" on first read.
+struct VncConfig {
+  std::string host;
+  uint16_t port = 0;
+  std::string password;
+};
+
+// Missing when the file or its "vnc" entry is absent.
+ConfigStatus loadVncConfig(VncConfig& out);
+
 }  // namespace ha

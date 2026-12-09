@@ -60,7 +60,7 @@ HaDashboardActivity::HaDashboardActivity(GfxRenderer& renderer, MappedInputManag
 
 void HaDashboardActivity::onEnter() {
   UiListActivity::onEnter();
-  ha::setDashboardOpen(true);
+  ha::setOpenScreen(ha::Screen::Dashboard);
   switch (ha::loadConfig(config)) {
     case ha::ConfigStatus::Missing:
       showMessage(TEXT_NO_CONFIG, ha::CONFIG_FILE);
@@ -79,7 +79,7 @@ void HaDashboardActivity::onEnter() {
 
 void HaDashboardActivity::onExit() {
   client.reset();
-  ha::setDashboardOpen(false);
+  ha::setOpenScreen(ha::Screen::None);
   UiListActivity::onExit();
   if (wifiUsed || WiFi.getMode() != WIFI_MODE_NULL) {
     WiFi.disconnect(false);

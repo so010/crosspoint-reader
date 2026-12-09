@@ -161,6 +161,8 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 #if CROSSPOINT_HA_DASHBOARD
   } else if (mode == NetworkMode::HOME_ASSISTANT) {
     modeName = "Home Assistant";
+  } else if (mode == NetworkMode::HA_REMOTE) {
+    modeName = "HA Remote";
 #endif
   }
   LOG_DBG("WEBACT", "Network mode selected: %s", modeName);
@@ -177,13 +179,17 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
   }
 
 #if CROSSPOINT_HA_DASHBOARD
-  // The dashboard joins Wi-Fi itself, like the OPDS browser above.
-  if (mode == NetworkMode::HOME_ASSISTANT) {
+  // The Home Assistant screens join Wi-Fi themselves, like the OPDS browser above.
+  if (mode == NetworkMode::HOME_ASSISTANT || mode == NetworkMode::HA_REMOTE) {
     if (WiFi.getMode() != WIFI_MODE_NULL) {
       WiFi.disconnect(false);
       WiFi.mode(WIFI_OFF);
     }
-    activityManager.goToHaDashboard();
+    if (mode == NetworkMode::HOME_ASSISTANT) {
+      activityManager.goToHaDashboard();
+    } else {
+      activityManager.goToHaRemote();
+    }
     return;
   }
 #endif

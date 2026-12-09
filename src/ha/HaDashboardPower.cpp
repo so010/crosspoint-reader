@@ -8,21 +8,21 @@
 namespace ha {
 
 namespace {
-bool open = false;
+Screen open = Screen::None;
 // RTC memory survives deep sleep but not power loss.
-RTC_DATA_ATTR bool sleptFromDashboard = false;
+RTC_DATA_ATTR Screen sleptFrom = Screen::None;
 }  // namespace
 
-void setDashboardOpen(const bool isOpen) { open = isOpen; }
+void setOpenScreen(const Screen screen) { open = screen; }
 
-void noteSleep() { sleptFromDashboard = open; }
+void noteSleep() { sleptFrom = open; }
 
-bool sleepKeepsDashboard() { return sleptFromDashboard; }
+bool sleepKeepsScreen() { return sleptFrom != Screen::None; }
 
-bool takeWakeIntoDashboard() {
-  const bool wake = sleptFromDashboard && esp_reset_reason() == ESP_RST_DEEPSLEEP;
-  sleptFromDashboard = false;
-  return wake;
+Screen takeWakeScreen() {
+  const Screen screen = esp_reset_reason() == ESP_RST_DEEPSLEEP ? sleptFrom : Screen::None;
+  sleptFrom = Screen::None;
+  return screen;
 }
 
 }  // namespace ha

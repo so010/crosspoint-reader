@@ -1,0 +1,5 @@
+add_executable(HaVncProtocolTest HaVncProtocolTest.cpp ${REPO_ROOT}/src/ha/VncProtocol.cpp)
+target_include_directories(HaVncProtocolTest PRIVATE ${REPO_ROOT}/src)
+target_compile_definitions(HaVncProtocolTest PRIVATE CROSSPOINT_HA_DASHBOARD=1)
+target_link_libraries(HaVncProtocolTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(HaVncProtocolTest)
