@@ -277,6 +277,13 @@ bool sendUpdateRequest(Writer& out, const bool incremental, const ServerSize& si
   return out.write(message, sizeof(message));
 }
 
+bool sendPointerEvent(Writer& out, const uint8_t buttons, const uint16_t x, const uint16_t y) {
+  uint8_t message[6] = {5, buttons};
+  putBe16(message + 2, x);
+  putBe16(message + 4, y);
+  return out.write(message, sizeof(message));
+}
+
 Decoder::Decoder(uint8_t* gray, const ServerSize size, uint8_t* scratch) : gray(gray), size(size), scratch(scratch) {}
 
 size_t Decoder::scratchBytes(const uint16_t width) {

@@ -15,7 +15,8 @@
 namespace ha {
 
 // One VNC session for HA Remote, run on the main task through loop(). Keeps a
-// gray copy of the server screen, asks for changes at most once a second and
+// gray copy of the server screen, asks for changes at most once a second (right
+// away for a few seconds after a tap or scroll), sends taps and scrolls, and
 // reconnects after a lost connection. A connection attempt blocks the loop for
 // up to a few seconds.
 class VncClient {
@@ -44,6 +45,16 @@ class VncClient {
   // A connection that showed the screen was lost and is being retried.
   bool reconnecting() const { return linkState == State::Connecting && wasLive; }
 
+  // Pointer input at a server screen point, sent only while Live; false if
+  // nothing was sent. A click is a left-button press and release. Afterwards
+  // the pointer moves to the bottom left corner.
+  bool click(uint16_t x, uint16_t y);
+  // steps > 0 scrolls down (the page moves up), steps < 0 up. At most MAX_SCROLL_STEPS each way.
+  bool scroll(uint16_t x, uint16_t y, int steps);
+  static constexpr int MAX_SCROLL_STEPS = 10;
+  // Input was sent in the last few seconds: its result is still arriving.
+  bool followingInput() const;
+
   // True once after the screen copy changed.
   bool takeFrameChanged() { return std::exchange(frameChanged, false); }
   vnc::ServerSize frameSize() const { return size; }
@@ -59,6 +70,9 @@ class VncClient {
   // An open connection ended; it is retried after the retry delay.
   void dropConnection();
   void pump();
+  // Writes one batch of pointer events; a failed write drops the connection.
+  bool sendInput(const uint8_t* bytes, size_t length);
+  void parkPointer(vnc::Writer& batch) const;
 
   WiFiClient socket;
   std::string host;
@@ -76,11 +90,13 @@ class VncClient {
   // 0 for the first attempt, 5 s after a drop; doubles after each failed attempt, up to 60 s.
   unsigned long retryDelayMs = 0;
   unsigned long lastRequestMs = 0;
+  unsigned long lastInputMs = 0;
   uint8_t failedAttempts = 0;
   bool connected = false;
   bool requestPending = false;
   bool wasLive = false;
   bool frameChanged = false;
+  bool inputSent = false;
 };
 
 }  // namespace ha

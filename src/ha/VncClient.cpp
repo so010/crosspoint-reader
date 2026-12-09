@@ -9,6 +9,8 @@
 #include <lwip/sockets.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 
 namespace ha {
 
@@ -25,6 +27,10 @@ constexpr unsigned long RETRY_MAX_MS = 60000;
 // The server answers a request only when the screen changes, so this is the
 // fastest the copy can follow, for example during a chart animation.
 constexpr unsigned long REQUEST_INTERVAL_MS = 1000;
+// For this long after a tap or scroll, changes are asked for right away (with a
+// short floor), so the result of the input arrives quickly.
+constexpr unsigned long INPUT_FOLLOW_MS = 3000;
+constexpr unsigned long INPUT_REQUEST_INTERVAL_MS = 50;
 // While the screen is still, nothing crosses the connection. Repeating the
 // request (the server merges it with the pending one) makes a closed
 // connection fail; TCP keepalive finds a server that vanished without closing.
@@ -67,6 +73,25 @@ class SocketIo final : public vnc::Reader, public vnc::Writer {
  private:
   WiFiClient& socket;
   unsigned long stallMs;
+};
+
+// Collects pointer events so one gesture is one write (the socket sends each write at once).
+class InputBatch final : public vnc::Writer {
+ public:
+  bool write(const uint8_t* src, const size_t length) override {
+    if (length > sizeof(bytes) - used) return false;
+    memcpy(bytes + used, src, length);
+    used += length;
+    return true;
+  }
+
+  const uint8_t* data() const { return bytes; }
+  size_t size() const { return used; }
+
+ private:
+  // A pointer event is 6 bytes: room for the move, every step of the longest scroll, and the park.
+  uint8_t bytes[6 * (2 + 2 * VncClient::MAX_SCROLL_STEPS)] = {};
+  size_t used = 0;
 };
 
 void enableKeepalive(WiFiClient& socket) {
@@ -230,7 +255,8 @@ void VncClient::pump() {
     return;
   }
   const unsigned long sinceRequestMs = millis() - lastRequestMs;
-  if (requestPending ? sinceRequestMs >= REPEAT_REQUEST_MS : sinceRequestMs >= REQUEST_INTERVAL_MS) {
+  const unsigned long intervalMs = followingInput() ? INPUT_REQUEST_INTERVAL_MS : REQUEST_INTERVAL_MS;
+  if (requestPending ? sinceRequestMs >= REPEAT_REQUEST_MS : sinceRequestMs >= intervalMs) {
     if (!vnc::sendUpdateRequest(io, linkState == State::Live, size)) {
       dropConnection();
       return;
@@ -238,6 +264,48 @@ void VncClient::pump() {
     requestPending = true;
     lastRequestMs = millis();
   }
+}
+
+bool VncClient::click(const uint16_t x, const uint16_t y) {
+  InputBatch batch;
+  // Move first: a press that arrives with a jump can land as a drag.
+  vnc::sendPointerEvent(batch, 0, x, y);
+  vnc::sendPointerEvent(batch, vnc::BUTTON_LEFT, x, y);
+  vnc::sendPointerEvent(batch, 0, x, y);
+  parkPointer(batch);
+  return sendInput(batch.data(), batch.size());
+}
+
+bool VncClient::scroll(const uint16_t x, const uint16_t y, const int steps) {
+  if (steps == 0) return false;
+  const uint8_t wheel = steps > 0 ? vnc::BUTTON_WHEEL_DOWN : vnc::BUTTON_WHEEL_UP;
+  const int count = std::min(std::abs(steps), MAX_SCROLL_STEPS);
+  InputBatch batch;
+  vnc::sendPointerEvent(batch, 0, x, y);
+  for (int i = 0; i < count; ++i) {
+    vnc::sendPointerEvent(batch, wheel, x, y);
+    vnc::sendPointerEvent(batch, 0, x, y);
+  }
+  parkPointer(batch);
+  return sendInput(batch.data(), batch.size());
+}
+
+// A pointer left on a card keeps its hover highlight in the picture. The bottom
+// left corner is usually empty in a Home Assistant dashboard.
+void VncClient::parkPointer(vnc::Writer& batch) const { vnc::sendPointerEvent(batch, 0, 0, size.height - 1); }
+
+bool VncClient::followingInput() const { return inputSent && millis() - lastInputMs < INPUT_FOLLOW_MS; }
+
+bool VncClient::sendInput(const uint8_t* bytes, const size_t length) {
+  if (!connected || linkState != State::Live) return false;
+  if (socket.write(bytes, length) != length) {
+    LOG_INF("VNC", "Connection lost while sending input");
+    dropConnection();
+    return false;
+  }
+  inputSent = true;
+  lastInputMs = millis();
+  return true;
 }
 
 void VncClient::connectionFailed() {

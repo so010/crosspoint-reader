@@ -160,8 +160,8 @@ white. It is meant for the
 [VNC Web Browser add-on](https://github.com/MindFreeze/ha-vnc-web-browser),
 which shows a Home Assistant dashboard in a browser that runs on the Home
 Assistant machine. Unlike the dashboard list above, it shows every card as the
-browser draws it, in black and white. It only shows the screen; taps and
-buttons are not sent to the browser.
+browser draws it, in black and white. On a touch device such as the X4 Pro,
+a tap clicks the browser at that point and an up or down swipe scrolls it.
 
 ### Add-on settings
 
@@ -196,7 +196,8 @@ and `dashboard`.
 The device joins Wi-Fi (the Wi-Fi list opens if no saved network is in
 range), logs in and shows the screen. Grays are drawn as dot patterns; very
 light gray, such as the page background, becomes white. The device asks for
-changes at most once a second. A change is painted once the screen has been
+changes at most once a second (faster after a tap or swipe; see
+[Touch](#touch)). A change is painted once the screen has been
 still for 1.5 seconds, or after 5 seconds while it keeps changing (for
 example during a chart animation). Every 20th paint, and every switch between
 a message and the picture, uses a slower refresh that clears ghosting.
@@ -214,6 +215,29 @@ message and tries again after 5 seconds, then after 10, 20, 40 and at most 60
 seconds. A server that closes the connection is usually noticed within half a
 minute; one that disappears
 without closing it (power loss, network outage) within about a minute.
+
+### Touch
+
+- A tap is a left click at the same point of the server screen. Taps beside
+  a smaller, centered screen do nothing.
+- A swipe up or down scrolls the page where the swipe starts, like on a
+  phone: swipe up to see more below. One swipe is 6 mouse wheel steps, which
+  in the add-on's browser is 720 pixels. A swipe beside a smaller screen
+  scrolls its middle. A swipe down that starts at the top edge opens the
+  light panel, as on every screen.
+- After a tap or swipe the pointer moves to the bottom left corner, so a
+  hover highlight does not stay in the picture.
+- For 3 seconds after a tap or swipe, the device asks for screen changes
+  right away (without the one-second pause) and paints a change once the
+  screen has been still for 0.3 seconds, or after 1.5 seconds while it keeps
+  changing.
+- Taps and swipes are sent right away, also while the screen is still
+  being refreshed, so several fast taps (for example on a + button) all
+  count. A tap goes to what the server shows at that moment, which can
+  differ from the e-ink while it is still catching up.
+- While a message is shown, and until the first picture after it is
+  painted, taps and swipes are not sent to the server. The Back arrow in a
+  message's header still leaves.
 
 ### Messages
 

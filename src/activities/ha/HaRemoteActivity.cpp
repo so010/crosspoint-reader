@@ -41,6 +41,14 @@ constexpr uint8_t UNREACHABLE_AFTER = 3;
 constexpr unsigned long SETTLE_MS = 1500;
 // ...or, while it keeps changing, this long after the first change.
 constexpr unsigned long MAX_PAINT_DELAY_MS = 5000;
+// While the result of a tap or scroll arrives, a change is painted once still
+// for INPUT_SETTLE_MS, or INPUT_MAX_PAINT_DELAY_MS after the first change.
+constexpr unsigned long INPUT_SETTLE_MS = 300;
+constexpr unsigned long INPUT_MAX_PAINT_DELAY_MS = 1500;
+// Wheel steps for one swipe: in the add-on's browser one step is 120 pixels,
+// so a swipe moves the page 720 pixels.
+constexpr int SWIPE_SCROLL_STEPS = 6;
+static_assert(SWIPE_SCROLL_STEPS <= ha::VncClient::MAX_SCROLL_STEPS);
 // Every Nth paint is a half refresh, to clear the ghosting of fast updates.
 constexpr uint8_t CLEAN_REFRESH_EVERY = 20;
 constexpr int MESSAGE_MAX_LINES = 4;
@@ -121,7 +129,42 @@ void HaRemoteActivity::loop() {
     finish();
     return;
   }
+  // Touch first: it was made on the picture shown before this pass.
+  handleTouch();
   pollClient();
+}
+
+void HaRemoteActivity::handleTouch() {
+  int x = 0;
+  int y = 0;
+  const bool tapped = mappedInput.wasScreenTapped(x, y);
+  // Left and right swipes are not scrolls; the one from the left edge is Back.
+  const MappedInputManager::SwipeDir swipe = tapped ? MappedInputManager::SwipeDir::None : mappedInput.wasSwipe(&x, &y);
+  const bool scrollSwipe = swipe == MappedInputManager::SwipeDir::Up || swipe == MappedInputManager::SwipeDir::Down;
+  if (!tapped && !scrollSwipe) return;
+  // Touch acts only while the live picture is shown.
+  if (!client || client->state() != ha::VncClient::State::Live || !frameMode) return;
+  // A message may still be on the e-ink until the first picture after it is painted.
+  if (paintedFrame.load() < pictureStartFrame) return;
+
+  const int screenWidth = renderer.getScreenWidth();
+  const int screenHeight = renderer.getScreenHeight();
+  uint16_t serverX = 0;
+  uint16_t serverY = 0;
+  const bool onFrame = ha::vnc::displayToServer(screenWidth, screenHeight, shownSize, x, y, serverX, serverY);
+  if (tapped) {
+    if (!onFrame) return;
+    client->click(serverX, serverY);
+  } else {
+    // Scroll what is under the finger; a swipe beside a small picture scrolls its middle.
+    if (!onFrame) {
+      serverX = shownSize.width / 2;
+      serverY = shownSize.height / 2;
+    }
+    // A swipe up moves the page up, like the wheel turned down.
+    const int steps = swipe == MappedInputManager::SwipeDir::Up ? SWIPE_SCROLL_STEPS : -SWIPE_SCROLL_STEPS;
+    client->scroll(serverX, serverY, steps);
+  }
 }
 
 void HaRemoteActivity::pollClient() {
@@ -153,8 +196,11 @@ void HaRemoteActivity::pollClient() {
     lastChangeMs = now;
   }
   if (!framePending) return;
+  const bool afterInput = client->followingInput();
+  const unsigned long settleMs = afterInput ? INPUT_SETTLE_MS : SETTLE_MS;
+  const unsigned long maxDelayMs = afterInput ? INPUT_MAX_PAINT_DELAY_MS : MAX_PAINT_DELAY_MS;
   // The first picture after a message is shown at once.
-  if (!frameMode || now - lastChangeMs >= SETTLE_MS || now - pendingSinceMs >= MAX_PAINT_DELAY_MS) publishFrame();
+  if (!frameMode || now - lastChangeMs >= settleMs || now - pendingSinceMs >= maxDelayMs) publishFrame();
 }
 
 void HaRemoteActivity::publishFrame() {
@@ -179,13 +225,22 @@ void HaRemoteActivity::publishFrame() {
     }
   }
   {
-    RenderLock lock;
+    // While a paint runs, copy on a later pass instead of stalling the connection.
+    RenderLock lock(resized ? RenderLock::Mode::Blocking : RenderLock::Mode::Try);
+    if (!lock.ownsLock()) {
+      framePending = true;
+      return;
+    }
     if (resized) {
       shown = std::move(resized);
       shownSize = size;
     }
     memcpy(shown.get(), client->frame(), pixels);
-    if (!frameMode) cleanNextPaint = true;
+    ++shownFrame;
+    if (!frameMode) {
+      cleanNextPaint = true;
+      pictureStartFrame = shownFrame;
+    }
     frameMode = true;
   }
   requestUpdate();
@@ -239,6 +294,7 @@ void HaRemoteActivity::showProblem() {
 std::string HaRemoteActivity::serverText() const { return config.host + ":" + std::to_string(config.port); }
 
 void HaRemoteActivity::render(RenderLock&&) {
+  const uint32_t frame = frameMode ? shownFrame : 0;
   renderer.clearScreen();
   if (frameMode) {
     renderFrame();
@@ -251,25 +307,22 @@ void HaRemoteActivity::render(RenderLock&&) {
     cleanNextPaint = false;
   }
   renderer.displayBuffer(clean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  if (frame != 0) paintedFrame.store(frame);
 }
 
-// The server screen fills the display: a smaller one is centered, a larger one
-// shows its top left part.
 void HaRemoteActivity::renderFrame() const {
   // No header here: a tap where an earlier message's Back button was must not leave.
   HeaderBackTapTarget::clear();
   const int screenWidth = renderer.getScreenWidth();
   const int screenHeight = renderer.getScreenHeight();
   const int frameWidth = shownSize.width;
-  const int frameHeight = shownSize.height;
-  const int left = std::max(0, (screenWidth - frameWidth) / 2);
-  const int top = std::max(0, (screenHeight - frameHeight) / 2);
-  const int visibleWidth = std::min(frameWidth, screenWidth - left);
-  const int visibleHeight = std::min(frameHeight, screenHeight - top);
+  const ha::vnc::Placement at = ha::vnc::placeFrame(screenWidth, screenHeight, shownSize);
+  const int visibleWidth = std::min(frameWidth, screenWidth - at.left);
+  const int visibleHeight = std::min(static_cast<int>(shownSize.height), screenHeight - at.top);
   for (int y = 0; y < visibleHeight; ++y) {
     const uint8_t* row = shown.get() + static_cast<size_t>(y) * frameWidth;
     for (int x = 0; x < visibleWidth; ++x) {
-      if (ha::vnc::inkIsBlack(row[x], x, y)) renderer.drawPixel(left + x, top + y, true);
+      if (ha::vnc::inkIsBlack(row[x], x, y)) renderer.drawPixel(at.left + x, at.top + y, true);
     }
   }
 }

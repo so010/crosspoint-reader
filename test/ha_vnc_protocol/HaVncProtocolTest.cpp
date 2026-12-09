@@ -225,6 +225,58 @@ TEST(VncSetup, AsksForRgb565AndHextile) {
             "00000000ffffff11");
 }
 
+TEST(VncInput, PointerEventBytes) {
+  Script s;
+  ASSERT_TRUE(sendPointerEvent(s, BUTTON_LEFT, 0x0102, 0x0304));
+  EXPECT_EQ(hex(s.output.data(), s.output.size()), "050101020304");
+}
+
+TEST(VncInput, WheelButtonsAreFourAndFive) {
+  EXPECT_EQ(BUTTON_WHEEL_UP, 0x08);
+  EXPECT_EQ(BUTTON_WHEEL_DOWN, 0x10);
+}
+
+TEST(VncPlacement, SameSizeMapsOneToOne) {
+  uint16_t x = 0;
+  uint16_t y = 0;
+  ASSERT_TRUE(displayToServer(480, 800, {480, 800}, 0, 0, x, y));
+  EXPECT_EQ(x, 0);
+  EXPECT_EQ(y, 0);
+  ASSERT_TRUE(displayToServer(480, 800, {480, 800}, 479, 799, x, y));
+  EXPECT_EQ(x, 479);
+  EXPECT_EQ(y, 799);
+  EXPECT_FALSE(displayToServer(480, 800, {480, 800}, 480, 10, x, y));
+  EXPECT_FALSE(displayToServer(480, 800, {480, 800}, -1, 10, x, y));
+}
+
+TEST(VncPlacement, SmallerScreenIsCentered) {
+  const Placement at = placeFrame(480, 800, {400, 600});
+  EXPECT_EQ(at.left, 40);
+  EXPECT_EQ(at.top, 100);
+  uint16_t x = 0;
+  uint16_t y = 0;
+  ASSERT_TRUE(displayToServer(480, 800, {400, 600}, 40, 100, x, y));
+  EXPECT_EQ(x, 0);
+  EXPECT_EQ(y, 0);
+  ASSERT_TRUE(displayToServer(480, 800, {400, 600}, 439, 699, x, y));
+  EXPECT_EQ(x, 399);
+  EXPECT_EQ(y, 599);
+  EXPECT_FALSE(displayToServer(480, 800, {400, 600}, 39, 400, x, y));
+  EXPECT_FALSE(displayToServer(480, 800, {400, 600}, 240, 700, x, y));
+}
+
+TEST(VncPlacement, LargerScreenShowsItsTopLeft) {
+  const Placement at = placeFrame(480, 800, {1024, 768});
+  EXPECT_EQ(at.left, 0);
+  EXPECT_EQ(at.top, 16);
+  uint16_t x = 0;
+  uint16_t y = 0;
+  ASSERT_TRUE(displayToServer(480, 800, {1024, 768}, 479, 16, x, y));
+  EXPECT_EQ(x, 479);
+  EXPECT_EQ(y, 0);
+  EXPECT_FALSE(displayToServer(480, 800, {1024, 768}, 10, 15, x, y));
+}
+
 TEST(VncDecoder, RawRectangle) {
   Screen screen(4, 2);
   Script s;

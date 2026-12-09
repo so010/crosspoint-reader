@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -46,6 +47,13 @@ LoginResult login(Reader& in, Writer& out, const char* password, ServerSize& siz
 bool sendSetup(Writer& out);
 bool sendUpdateRequest(Writer& out, bool incremental, const ServerSize& size);
 
+// PointerEvent buttons: bit 0 is the left button; wheel steps are a press and
+// release of bit 3 (up) or bit 4 (down).
+constexpr uint8_t BUTTON_LEFT = 1 << 0;
+constexpr uint8_t BUTTON_WHEEL_UP = 1 << 3;
+constexpr uint8_t BUTTON_WHEEL_DOWN = 1 << 4;
+bool sendPointerEvent(Writer& out, uint8_t buttons, uint16_t x, uint16_t y);
+
 // VNC password login: the 16-byte challenge encrypted with DES, the password
 // (zero-padded to 8 bytes, each byte's bits reversed) as the key.
 void authResponse(const uint8_t challenge[16], const char* password, uint8_t response[16]);
@@ -67,6 +75,29 @@ inline bool inkIsBlack(const uint8_t gray, const int x, const int y) {
   if (gray >= WHITE_FROM) return false;
   const int tone = gray * 3 / 4;
   return tone < BAYER4[((y & 3) << 2) | (x & 3)] * 16 + 8;
+}
+
+// Where the server screen sits on the display: a smaller one is centered, a
+// larger one shows its top left part.
+struct Placement {
+  int left = 0;
+  int top = 0;
+};
+
+inline Placement placeFrame(const int screenWidth, const int screenHeight, const ServerSize frame) {
+  return {std::max(0, (screenWidth - frame.width) / 2), std::max(0, (screenHeight - frame.height) / 2)};
+}
+
+// A display point as a server screen point; false outside the server screen.
+inline bool displayToServer(const int screenWidth, const int screenHeight, const ServerSize frame, const int x,
+                            const int y, uint16_t& serverX, uint16_t& serverY) {
+  const Placement at = placeFrame(screenWidth, screenHeight, frame);
+  const int fx = x - at.left;
+  const int fy = y - at.top;
+  if (fx < 0 || fy < 0 || fx >= frame.width || fy >= frame.height) return false;
+  serverX = static_cast<uint16_t>(fx);
+  serverY = static_cast<uint16_t>(fy);
+  return true;
 }
 
 enum class MessageResult : uint8_t {
